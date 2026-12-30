@@ -1,0 +1,288 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>ScentMatch</title>
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="theme-color" content="#0f0f11" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ScentMatch" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <style>
+    :root { --bg:#0f0f11; --card:#18181c; --gold:#d4af37; --text:#f5f5f7; --muted:#9a9aa3; --border:#2b2b33; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:16px 14px 40px; }
+    header { display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; }
+    h1 { margin:0; font-size:22px; letter-spacing:.4px; color:var(--gold); }
+    .status { font-size:12px; color:var(--muted); }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:12px; }
+    input, select, button { width:100%; border-radius:10px; border:1px solid var(--border); background:#111114; color:var(--text); padding:12px; font-size:15px; }
+    input:focus, select:focus { outline:none; border-color:var(--gold); }
+    select:disabled { opacity:.5; }
+    .row { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
+    button.primary { background:var(--gold); color:#111; font-weight:700; border:none; margin-top:10px; cursor:pointer; }
+    .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+    .chip { background:#23232a; border:1px solid var(--border); padding:6px 10px; border-radius:999px; font-size:12px; color:var(--text); cursor:pointer; }
+    .label { font-size:12px; color:var(--muted); margin:10px 0 4px; text-transform:uppercase; letter-spacing:.5px; }
+    .results { max-height:220px; overflow:auto; margin-top:8px; border-top:1px solid var(--border); }
+    .item { padding:10px 6px; border-bottom:1px solid var(--border); cursor:pointer; font-size:14px; }
+    .item:hover { background:#202027; }
+    pre { white-space:pre-wrap; font-family:ui-monospace,monospace; font-size:13px; background:#111114; padding:10px; border-radius:10px; border:1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>ScentMatch</h1>
+    <div class="status" id="status">Loading database…</div>
+  </header>
+
+  <div class="card">
+    <div class="label" style="margin-top:0;">Quick Search</div>
+    <input id="searchInput" type="search" placeholder="Search perfume or brand (e.g. Creed Aventus)" autocomplete="off" />
+    <div class="results" id="results"></div>
+
+    <div class="label">Or Browse by Dropdown</div>
+    <select id="brandSelect" disabled>
+      <option value="">Loading brands…</option>
+    </select>
+    <div style="height:8px;"></div>
+    <select id="perfumeSelect" disabled>
+      <option value="">Select a brand first</option>
+    </select>
+  </div>
+
+  <div class="card" id="detailCard" style="display:none;">
+    <h2 id="pTitle" style="margin:0 0 6px; font-size:18px; color:var(--gold);"></h2>
+    <div id="notesBox"></div>
+    <div class="label">Batch Size</div>
+    <div class="row">
+      <select id="batchSize">
+        <option value="30">30 ml</option>
+        <option value="50" selected>50 ml</option>
+        <option value="100">100 ml</option>
+      </select>
+      <select id="concentration">
+        <option value="0.20">EDP (20%)</option>
+        <option value="0.30" selected>Extrait (30%)</option>
+        <option value="0.15">EDT (15%)</option>
+      </select>
+    </div>
+    <div class="label">Formula</div>
+    <pre id="recipeBox"></pre>
+    <button class="primary" id="copyBtn">Copy Recipe</button>
+  </div>
+
+  <div class="card">
+    <div class="label" style="margin-top:0;">Recent History</div>
+    <div class="chips" id="historyBar"></div>
+  </div>
+
+<script>
+(() => {
+  const state = { notes: {}, keys: [], byBrand: new Map(), ready: false, current: null };
+  const HIST_KEY = "scentmatch_mobile_history_v1";
+
+  const statusEl = document.getElementById("status");
+  const searchEl = document.getElementById("searchInput");
+  const resultsEl = document.getElementById("results");
+  const brandEl = document.getElementById("brandSelect");
+  const perfumeEl = document.getElementById("perfumeSelect");
+  const detailCard = document.getElementById("detailCard");
+  const pTitle = document.getElementById("pTitle");
+  const notesBox = document.getElementById("notesBox");
+  const recipeBox = document.getElementById("recipeBox");
+  const batchEl = document.getElementById("batchSize");
+  const concEl = document.getElementById("concentration");
+  const copyBtn = document.getElementById("copyBtn");
+  const historyBar = document.getElementById("historyBar");
+
+  async function loadShards(indexFile) {
+    const res = await fetch(`./data/${indexFile}`);
+    const parts = await res.json();
+    const merged = {};
+    for (const part of parts) {
+      const r = await fetch(`./data/${part}`);
+      Object.assign(merged, await r.json());
+    }
+    return merged;
+  }
+
+  function splitKey(k) {
+    if (k.includes("|")) {
+      const [b, ...rest] = k.split("|");
+      return { brand: b.trim(), name: rest.join(" - ").trim() || k };
+    }
+    if (k.includes(" — ")) {
+      const [b, ...rest] = k.split(" — ");
+      return { brand: b.trim(), name: rest.join(" — ").trim() || k };
+    }
+    const parts = k.trim().split(/\s+/);
+    return { brand: parts[0] || "Other", name: k.trim() };
+  }
+
+  function buildBrandIndex() {
+    state.byBrand.clear();
+    for (const k of state.keys) {
+      const { brand, name } = splitKey(k);
+      if (!state.byBrand.has(brand)) state.byBrand.set(brand, []);
+      state.byBrand.get(brand).push({ key: k, name });
+    }
+    const brands = Array.from(state.byBrand.keys()).sort((a, b) => a.localeCompare(b));
+    brandEl.innerHTML = `<option value="">Select Brand (${brands.length.toLocaleString()})</option>` +
+      brands.map(b => `<option value="${b.replace(/"/g, "&quot;")}">${b}</option>`).join("");
+    brandEl.disabled = false;
+  }
+
+  brandEl.addEventListener("change", () => {
+    const brand = brandEl.value;
+    if (!brand || !state.byBrand.has(brand)) {
+      perfumeEl.innerHTML = `<option value="">Select a brand first</option>`;
+      perfumeEl.disabled = true;
+      return;
+    }
+    const list = state.byBrand.get(brand).sort((a, b) => a.name.localeCompare(b.name));
+    perfumeEl.innerHTML = `<option value="">Select Perfume (${list.length})</option>` +
+      list.map(i => `<option value="${i.key.replace(/"/g, "&quot;")}">${i.name}</option>`).join("");
+    perfumeEl.disabled = false;
+  });
+
+  perfumeEl.addEventListener("change", () => {
+    if (perfumeEl.value) selectItem(perfumeEl.value);
+  });
+
+  function fmtNotes(val) {
+    if (!val) return "No note details available.";
+    if (typeof val === "string") return val;
+    const order = ["top", "middle", "base"];
+    const out = [];
+    for (const k of order) {
+      const v = val[k];
+      if (Array.isArray(v) && v.length) out.push(`<div><b>${k}:</b> ${v.join(", ")}</div>`);
+      else if (typeof v === "string" && v.trim()) out.push(`<div><b>${k}:</b> ${v}</div>`);
+    }
+    for (const [k, v] of Object.entries(val)) {
+      if (k === "source_url" || order.includes(k)) continue;
+      if (Array.isArray(v) && v.length) out.push(`<div><b>${k}:</b> ${v.join(", ")}</div>`);
+      else if (typeof v === "string" && v.trim()) out.push(`<div><b>${k}:</b> ${v}</div>`);
+    }
+    return out.join("") || "No note details available.";
+  }
+
+  function toList(v) {
+    if (Array.isArray(v)) return v.filter(Boolean);
+    if (typeof v === "string" && v.trim()) return v.split(",").map(s => s.trim()).filter(Boolean);
+    return [];
+  }
+  function toList(v) {
+    if (Array.isArray(v)) return v.filter(Boolean);
+    if (typeof v === "string" && v.trim()) return v.split(",").map(s => s.trim()).filter(Boolean);
+    return [];
+  }
+
+  function renderRecipe() {
+    if (!state.current) return;
+    const ml = parseFloat(batchEl.value);
+    const conc = parseFloat(concEl.value);
+    const oil = ml * conc;
+    const alc = ml - oil;
+    const val = state.current.val || {};
+    const tiers = [
+      { label: "Top Notes", share: 0.25, items: toList(val.top) },
+      { label: "Heart / Middle Notes", share: 0.35, items: toList(val.middle) },
+      { label: "Base / Fixative Notes", share: 0.40, items: toList(val.base) },
+    ].filter(t => t.items.length > 0);
+
+    const lines = [
+      state.current.title,
+      `Batch: ${ml} ml (${Math.round(conc * 100)}%)`,
+      `? Total Oil: ${oil.toFixed(1)} ml`,
+      `? Perfumer's Alcohol: ${alc.toFixed(1)} ml`,
+    ];
+
+    if (tiers.length) {
+      lines.push("", "Kitchen Accord Breakdown:");
+      for (const t of tiers) {
+        const tierMl = oil * t.share;
+        const perNote = (tierMl / t.items.length).toFixed(2);
+        lines.push(`  [${t.label} ? ${tierMl.toFixed(1)} ml]`);
+        for (const n of t.items) lines.push(`    - ${n}: ~${perNote} ml`);
+      }
+      lines.push("", "Method: Combine oils in glass -> rest 48h -> add alcohol -> chill 24h -> filter & age 7-14d.");
+    }
+    recipeBox.textContent = lines.join("\n");
+");
+  }
+
+  function saveHistory(title, key) {
+    const list = JSON.parse(localStorage.getItem(HIST_KEY) || "[]").filter(x => x.key !== key);
+    list.unshift({ title, key });
+    localStorage.setItem(HIST_KEY, JSON.stringify(list.slice(0, 10)));
+    renderHistory();
+  }
+
+  function renderHistory() {
+    const list = JSON.parse(localStorage.getItem(HIST_KEY) || "[]");
+    historyBar.innerHTML = list.length
+      ? list.map(i => `<span class="chip" data-key="${i.key.replace(/"/g, "&quot;")}">${i.title}</span>`).join("")
+      : `<span style="color:#9a9aa3;font-size:13px;">No searches yet</span>`;
+    historyBar.querySelectorAll(".chip").forEach(el => {
+      el.onclick = () => selectItem(el.dataset.key);
+    });
+  }
+
+  function selectItem(key) {
+    const val = state.notes[key];
+    if (!val) return;
+    const title = key.replace(/\|/g, " — ");
+    state.current = { key, title, val };
+    pTitle.textContent = title;
+    notesBox.innerHTML = fmtNotes(val);
+    detailCard.style.display = "block";
+    renderRecipe();
+    saveHistory(title, key);
+    resultsEl.innerHTML = "";
+  }
+
+  searchEl.addEventListener("input", () => {
+    const q = searchEl.value.trim().toLowerCase();
+    if (!q || !state.ready) { resultsEl.innerHTML = ""; return; }
+    const hits = state.keys.filter(k => k.toLowerCase().includes(q)).slice(0, 30);
+    resultsEl.innerHTML = hits.map(k => `<div class="item" data-key="${k.replace(/"/g, "&quot;")}">${k.replace(/\|/g, " — ")}</div>`).join("");
+    resultsEl.querySelectorAll(".item").forEach(el => {
+      el.onclick = () => selectItem(el.dataset.key);
+    });
+  });
+
+  batchEl.onchange = renderRecipe;
+  concEl.onchange = renderRecipe;
+  copyBtn.onclick = () => {
+    navigator.clipboard?.writeText(recipeBox.textContent).then(() => {
+      copyBtn.textContent = "Copied!";
+      setTimeout(() => copyBtn.textContent = "Copy Recipe", 1200);
+    });
+  };
+
+  renderHistory();
+  Promise.all([
+    loadShards("notes_db_index.json"),
+    loadShards("catalog_db_index.json").catch(() => ({})),
+  ]).then(([notes, catalog]) => {
+    state.notes = notes;
+    state.keys = Object.keys(notes);
+    state.ready = true;
+    buildBrandIndex();
+    const brandCount = state.byBrand.size;
+    const catCount = Object.keys(catalog || {}).length;
+    const extra = catCount ? ` ? ${catCount.toLocaleString()} catalog` : "";
+    statusEl.textContent = `${state.keys.length.toLocaleString()} perfumes ? ${brandCount.toLocaleString()} brands${extra}`;
+  }).catch(() => {
+    statusEl.textContent = "Database load error";
+  });
+
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
+})();
+</script>
+</body>
+</html>
