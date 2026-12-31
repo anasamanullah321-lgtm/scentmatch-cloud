@@ -181,37 +181,30 @@
     return [];
   }
 
-  function renderRecipe() {
-    if (!state.current) return;
-    const ml = parseFloat(batchEl.value);
-    const conc = parseFloat(concEl.value);
-    const oil = ml * conc;
-    const alc = ml - oil;
-    const val = state.current.val || {};
-    const tiers = [
-      { label: "Top Notes", share: 0.25, items: toList(val.top) },
-      { label: "Heart / Middle Notes", share: 0.35, items: toList(val.middle) },
-      { label: "Base / Fixative Notes", share: 0.40, items: toList(val.base) },
-    ].filter(t => t.items.length > 0);
+  function renderRecipe(item) {
+    const vol = Number(volEl.value || 50);
+    const conc = Number(concEl.value || 20);
+    const oilMl = (vol * (conc / 100)).toFixed(1);
+    const alcMl = (vol - Number(oilMl)).toFixed(1);
+    const concLabel = concEl.options[concEl.selectedIndex]?.text || `${conc}%`;
+
+    const top = (item.top || []).join(", ") || "-";
+    const mid = (item.middle || []).join(", ") || "-";
+    const base = (item.base || []).join(", ") || "-";
 
     const lines = [
-      state.current.title,
-      `Batch: ${ml} ml (${Math.round(conc * 100)}%)`,
-      `? Total Oil: ${oil.toFixed(1)} ml`,
-      `? Perfumer's Alcohol: ${alc.toFixed(1)} ml`,
+      `${item.brand || ""} ${item.name || ""}`.trim(),
+      `Batch: ${vol} ml (${concLabel})`,
+      `- Fragrance oil: ${oilMl} ml`,
+      `- Perfumer's alcohol: ${alcMl} ml`,
+      "",
+      `Top: ${top}`,
+      `Middle: ${mid}`,
+      `Base: ${base}`,
+      "",
+      "Mix: Oil + alcohol in glass -> rest 48h -> chill 24h -> filter & age 7-14d."
     ];
-
-    if (tiers.length) {
-      lines.push("", "Kitchen Accord Breakdown:");
-      for (const t of tiers) {
-        const tierMl = oil * t.share;
-        const perNote = (tierMl / t.items.length).toFixed(2);
-        lines.push(`  [${t.label} ? ${tierMl.toFixed(1)} ml]`);
-        for (const n of t.items) lines.push(`    - ${n}: ~${perNote} ml`);
-      }
-      lines.push("", "Method: Combine oils in glass -> rest 48h -> add alcohol -> chill 24h -> filter & age 7-14d.");
-    }
-    recipeBox.textContent = lines.join("\n");
+    recipeBox.textContent = lines.join("
 ");
   }
 
